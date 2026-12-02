@@ -605,7 +605,11 @@ dialog.sheet{max-width:440px}
 .done-actions .pill{flex:none}
 /* The narrowest phones: a smaller title and closer arrows, so the category and the date share the line. */
 @media (max-width:360px){.cat strong{font-size:16px}.nav button{width:28px}.chip{font-size:10px;letter-spacing:.06em;padding:3px 7px}.cat{gap:7px}.board-bar{gap:6px}}
-.done-actions .pill>svg{width:1.1em;height:1.1em;margin-right:.35em;vertical-align:-.2em}
+.done-actions .pill>svg,.mat-replay>svg{width:1.1em;height:1.1em;margin-right:.35em;vertical-align:-.2em}
+/* Replay: on the empty mat on a phone, at the end of the solved line on a wide screen (where the check mark has the mat). */
+.pill.mat-replay{position:absolute;inset:0;margin:auto;width:max-content;height:max-content;z-index:2;background:var(--panel);box-shadow:0 2px 6px rgb(0 0 0/.18)}
+.replay-wide{display:none}
+@media (min-width:1000px) and (min-height:600px){.pill.mat-replay{display:none}.replay-wide{display:inline-block}}
 .message .note .countdown{color:var(--muted);font-variant-numeric:tabular-nums}
 
 /* How to play points to Settings, with the gear inline. */

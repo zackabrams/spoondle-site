@@ -33,9 +33,12 @@ const requested = navigator.standalone === true ? -1 : keys.indexOf(new URL(loca
 let board = requested >= 0 && requested <= latest ? requested : latest;
 // While the practice puzzle is up, it stands in for today's (see startPractice).
 let practice = null;
+// A finished puzzle can be played again from scratch, just for fun (see startReplay): a fresh record that is never saved and
+// never counts toward stats, streaks or the note after today's puzzle. Moving to another puzzle, or Done, puts the real one back.
+let replay = null;
 // Anonymous play counts (see track.mjs): nothing is saved on the device, and nothing is sent off spoondle.app or under Do Not Track.
 const { track } = browserTracker();
-const puzzle = () => practice ? practice.puzzle : puzzles[board], record = () => practice ? practice.record : records[board], state = () => record().state;
+const puzzle = () => practice ? practice.puzzle : puzzles[board], record = () => practice ? practice.record : replay ?? records[board], state = () => record().state;
 function persist() {
   saved.current = keys[board]; records.forEach((r, i) => { saved.records[keys[i]] = r; });
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saved)); } catch {}
@@ -93,7 +96,8 @@ const PAUSING = ['help-dialog', 'theme-dialog', 'archive-dialog', 'stats-dialog'
 function syncClocks() {
   // The clock waits while How to play, Settings, Archive or Statistics covers the puzzle.
   const showing = !document.hidden && !PAUSING.some(id => $(id).open) && !sideways.matches;
-  if (practice) { records.forEach(r => pauseRecord(r)); if (showing) resumeRecord(practice.record); else pauseRecord(practice.record); return; }
+  const stand = practice?.record ?? replay;   // the practice round or a replay keeps its own clock
+  if (stand) { records.forEach(r => pauseRecord(r)); if (showing) resumeRecord(stand); else pauseRecord(stand); return; }
   records.forEach((r, i) => {
     if (i !== board || !showing || r.startedAt === null) { pauseRecord(r); return; }
     resumeRecord(r);
@@ -109,7 +113,7 @@ function showStartGate() {
 }
 function startPuzzle() {
   if (record().startedAt !== null) return;
-  record().startedAt = Date.now(); track('start', { p: board + 1 });
+  record().startedAt = Date.now(); if (!replay) track('start', { p: board + 1 });
   unpile(); showStartGate(); refreshClocks(); focusNext(true);   // the Start button is going away
 }
 // Before Start, the tiles lie face up in a jumbled heap in the middle of the table.
@@ -331,13 +335,15 @@ function fillFound(box, label, revealed) {
   box.replaceChildren(answer);
   return answer;
 }
+// The puzzle's day between the arrows, with a check once it's solved; during a replay, a word saying so instead.
+const countLabel = () => practice ? 'Practice' : replay ? `${monthDay(dayOf(board))} · Replay` : `${monthDay(dayOf(board))}${record().finishedAt !== null && !state().revealed ? ' ✓' : ''}`;
 function build(save = true) {
   clearA2hs();
   const p = puzzle(), s = state(), solvedIds = new Set(s.solved.flat());
   busy = false; picked = null; lastSwap = null; lastWrong = null; homeOf.clear();
   syncClocks();
   $('category').textContent = p.category; $('level').hidden = !p.difficulty; $('level').textContent = p.difficulty ?? ''; $('level').dataset.level = (p.difficulty ?? '').toLowerCase();
-  $('count').textContent = practice ? 'Practice' : `${monthDay(dayOf(board))}${record().finishedAt !== null && !s.revealed ? ' ✓' : ''}`;
+  $('count').textContent = countLabel();
   $('prev').disabled = !!practice || board === 0; $('next').disabled = !!practice || board >= latest;
   // Only an earlier puzzle goes in the link. Today's stays plain, so a reload, a restored tab or a home-screen
   // shortcut opens whatever is today's puzzle by then rather than the day it was first opened.
@@ -411,6 +417,7 @@ function sizeTiles() {
 }
 function goTo(index) {
   if (practice) endPractice();
+  replay = null; document.documentElement.classList.remove('replaying');
   if (busy || index < 0 || index > latest) return;
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   const direction = Math.sign(index - board);
@@ -425,7 +432,7 @@ function checkNewDay() {
   const fresh = latestNow();
   if (fresh === latest) return;
   const between = board === latest && (records[board].startedAt === null || records[board].finishedAt !== null);
-  if (between && (practice || busy || drag || document.querySelector('dialog[open]'))) return;
+  if (between && (practice || replay || busy || drag || document.querySelector('dialog[open]'))) return;
   latest = fresh;
   if (between) goTo(fresh); else $('next').disabled = !!practice || board >= latest;
 }
@@ -468,13 +475,22 @@ function say(parts = null) {
   for (const el of [shelf, mat]) { el.classList.toggle('finished', done); el.classList.toggle('given-up', done && state().revealed > 0); }
   document.querySelectorAll('.tile.previewed').forEach(t => t.classList.remove('previewed'));
   const p = puzzle(), r = record(), s = state();
-  message.replaceChildren();
+  message.replaceChildren(); mat.querySelector('.mat-replay')?.remove();
   $('actions').hidden = r.finishedAt !== null;
   // Once solved, the time shows in the solved line, so the bar with the clock steps aside to make room.
   document.querySelector('.bottom').hidden = r.finishedAt !== null;
   document.documentElement.classList.toggle('is-done', r.finishedAt !== null);   // on a wide screen the page re-centers without that bar
   $('hint').disabled = r.startedAt === null || !hintTargets(p, s).length;
   if (r.finishedAt !== null && practice) { message.append(note(s.revealed ? 'Answers shown' : 'Practice puzzle solved!')); return; }
+  if (r.finishedAt !== null && replay) {
+    // The first time's clock alongside, when there was one to beat.
+    const first = records[board], firstTime = !relaxed && !first.state.revealed ? ` · First time ${formatTime(elapsedMs(first))}` : '';
+    message.append(note(s.revealed ? 'Answers shown' : relaxed ? 'Solved again!' : `Solved in ${formatTime(elapsedMs(r))}${firstTime}`));
+    const again = pill('Play again', startReplay); again.classList.add('soft'); again.insertAdjacentHTML('afterbegin', REPLAY);
+    const row = document.createElement('span'); row.className = 'done-actions'; row.append(again, pill('Done', endReplay, true));
+    message.append(row);
+    return;
+  }
   if (r.finishedAt !== null) {
     const next = nextUnfinished();
     // A daily game: once today's puzzle is done, share it, see how you're doing, or go back to an earlier day.
@@ -485,8 +501,12 @@ function say(parts = null) {
     const share = pill('Share', shareResult, true);
     const stats = pill('Stats', openStats); stats.classList.add('soft'); stats.insertAdjacentHTML('afterbegin', CHART);
     const archive = pill('Archive', openArchive); archive.classList.add('soft'); archive.insertAdjacentHTML('afterbegin', CALENDAR);
-    const row = document.createElement('span'); row.className = 'done-actions'; row.append(share, stats, archive);
-    message.append(done, row);
+    // Replay sits on the empty mat on a phone, where the solved line has no room for a fourth button, and at the end of
+    // that line on a wide screen, where the check mark has the mat (the CSS shows one or the other).
+    const again = pill('Replay', startReplay); again.classList.add('soft', 'replay-wide'); again.insertAdjacentHTML('afterbegin', REPLAY);
+    const onMat = pill('Replay', startReplay); onMat.classList.add('soft', 'mat-replay'); onMat.insertAdjacentHTML('afterbegin', REPLAY);
+    const row = document.createElement('span'); row.className = 'done-actions'; row.append(share, stats, archive, again);
+    message.append(done, row); mat.append(onMat);
     showCountdown(wait);   // once it's on the page, so the first count shows at once
     addToHomeNudge();
     return;
@@ -596,7 +616,7 @@ function trade(a, b, lifted = null) {
   setTimeout(() => {
     if (!hit) return nope({ ids, positions, unchanged });
     checkSwap(puzzle(), state(), ids, positions);
-    if (finishRecord(puzzle(), record(), practice ? [] : saved.completionDays)) {
+    if (finishRecord(puzzle(), record(), practice || replay ? [] : saved.completionDays) && !replay) {
       if (!practice) { justSolved = board; if (board >= THANKS_FROM && localDay(record().finishedAt) === dayOf(board)) thanksCount = solvedCount(board); }
       track(practice ? 'tutorial_solved' : 'solve', practice ? {} : { p: board + 1, ms: elapsedMs(record()), h: state().hints, k: state().misses });
     }
@@ -703,7 +723,7 @@ function flyToTray(merged, hit) {
     if (!RM) answer.animate([{ opacity: 0, scale: .85 }, { opacity: 1, scale: 1 }], { duration: 260, easing: 'ease-out' });
     busy = false; clack('place', .6);
     const done = record().finishedAt !== null;
-    if (!practice) $('count').textContent = `${monthDay(dayOf(board))}${done ? ' ✓' : ''}`;
+    $('count').textContent = countLabel();
     define(hit); say();
     if (done) { celebrate(); thankYou(); if (usingKeyboard) message.querySelector('.pill.primary')?.focus({ preventScroll: true }); } else { placeLastPair(RM ? 0 : 450); focusNext(); }
   };
@@ -730,7 +750,7 @@ function useHint() {
 function giveUp() {
   $('give-up-dialog').close();
   if (busy || !giveUpRecord(puzzle(), record())) return;
-  track('giveup', { p: board + 1, ms: elapsedMs(record()), h: state().hints, k: state().misses });
+  if (!replay) track('giveup', { p: board + 1, ms: elapsedMs(record()), h: state().hints, k: state().misses });
   build();
   if (!RM) [...tray.querySelectorAll('.found.revealed')].forEach((box, i) => box.animate([{ opacity: 0, transform: 'scale(.9)' }, { opacity: 1, transform: 'none' }], { duration: 320, delay: i * 90, easing: SPRING, fill: 'backwards' }));
 }
@@ -762,7 +782,7 @@ function solvedCount(i) {
 function thankYou() {
   const count = thanksCount, at = board; thanksCount = null;
   let off = false; try { off = localStorage.getItem(THANKS_KEY) === 'no'; } catch {}
-  if (!count || off || practice || state().revealed > 0) return;
+  if (!count || off || practice || replay || state().revealed > 0) return;
   setTimeout(async () => {
     const n = Number(await count.catch(() => null));
     if (board !== at || document.querySelector('dialog[open]')) return;
@@ -1097,6 +1117,7 @@ $('next').addEventListener('click', () => goTo(board + 1));
 document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => $(b.dataset.close).close()));
 // ---------- archive: every day's puzzle on a calendar ----------
 const CALENDAR = icon('<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8.5 3v4M15.5 3v4"/>');
+const REPLAY = icon('<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4 4.5v4h4"/>');
 const CHART = icon('<path d="M5.5 20v-7M12 20V5M18.5 20v-10"/>');
 $('archive').innerHTML = CALENDAR; $('stats').innerHTML = CHART;
 function playOf(i) {
@@ -1310,6 +1331,23 @@ $('a2hs-dialog').addEventListener('close', () => {
   guideFrom = null;
 });
 
+// ---------- replaying a finished puzzle ----------
+// The board deals out again from a heap, as on Start, with an empty answer tray and the clock at zero. The saved result is
+// untouched: nothing a replay does is saved, tracked or counted.
+function startReplay() {
+  if (busy || practice) return;
+  document.querySelectorAll('dialog[open]').forEach(d => d.close());
+  replay = freshRecord(puzzle());
+  document.documentElement.classList.add('replaying');
+  build(false); startPuzzle();
+}
+function endReplay() {
+  if (!replay) return;
+  replay = null; document.documentElement.classList.remove('replaying');
+  build(false); refreshClocks();
+  if (usingKeyboard) message.querySelector('.pill.primary')?.focus({ preventScroll: true });
+}
+
 // ---------- the practice puzzle: a guided first game ----------
 // A short board played for real, with a coach card, a spotlight on what to touch next, and a finger that
 // shows each drag. It never touches saved progress, stats or streaks, and Skip leaves at any point.
@@ -1317,6 +1355,7 @@ const coach = { card: null, ring: null, finger: null, raf: 0, step: null };
 function startPractice() {
   track('tutorial_start');
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
+  replay = null; document.documentElement.classList.remove('replaying');
   syncClocks(); persist();
   practice = { puzzle: tutorial, record: freshRecord(tutorial), intro: true };
   practice.record.startedAt = Date.now();

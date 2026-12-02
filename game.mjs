@@ -33,7 +33,7 @@ export function swapWords(puzzle, ids, positions) {
   return words.map(w => w.join(''));
 }
 // Tries both reading orders of the traded words against the answer fingerprints.
-function matchAnswer(puzzle, ids, words) {
+function exactAnswer(puzzle, ids, words) {
   for (const order of [[0, 1], [1, 0]]) {
     const ordered = order.map(i => ids[i]);
     for (const label of labelsFor(order.map(i => words[i]))) {
@@ -43,12 +43,23 @@ function matchAnswer(puzzle, ids, words) {
   }
   return null;
 }
-// The answer a trade makes, or null. Counts nothing, so the page can accept a right trade as soon as it's picked.
-export const tradeAnswer = (puzzle, ids, positions) => matchAnswer(puzzle, ids, swapWords(puzzle, ids, positions));
 // The answer a solved pair makes, or null when the two cards are not partners.
 export function solvedAnswer(puzzle, ids) {
-  return matchAnswer(puzzle, ids, swapWords(puzzle, ids, ids.map(id => swapIndex(puzzle, id))));
+  return exactAnswer(puzzle, ids, swapWords(puzzle, ids, ids.map(id => swapIndex(puzzle, id))));
 }
+// Partners can sometimes spell their answer with a different trade, each card becoming the other's word:
+// WARM + FORM make WORM FARM by trading O and A, or W and F. Any trade that spells the answer counts.
+// The ids come back in the order the traded words read, so the page lays the right card first.
+function matchAnswer(puzzle, ids, words) {
+  const exact = exactAnswer(puzzle, ids, words);
+  if (exact) return exact;
+  const answer = solvedAnswer(puzzle, ids);
+  if (!answer) return null;
+  const order = [[0, 1], [1, 0]].find(o => labelsFor(o.map(i => words[i])).includes(answer.label));
+  return order ? { ...answer, ids: order.map(i => ids[i]) } : null;
+}
+// The answer a trade makes, or null. Counts nothing, so the page can accept a right trade as soon as it's picked.
+export const tradeAnswer = (puzzle, ids, positions) => matchAnswer(puzzle, ids, swapWords(puzzle, ids, positions));
 // Identifies a trade regardless of which word was picked first.
 export const guessKey = (ids, positions) => ids.map((id, i) => id + ':' + positions[i]).sort().join('|');
 export function checkSwap(puzzle, state, ids, positions) {
@@ -60,7 +71,7 @@ export function checkSwap(puzzle, state, ids, positions) {
   const unchanged = words.every((w, i) => w === cardFor(puzzle, ids[i]).word);
   const answer = unchanged ? null : matchAnswer(puzzle, ids, words);
   if (answer) {
-    state.solved.push(answer.ids);
+    state.solved.push(solvedAnswer(puzzle, answer.ids).ids);   // the same pair however it was traded
     return { correct: true, index: state.solved.length - 1, words, label: answer.label, clue: answer.clue };
   }
   const key = guessKey(ids, positions);
